@@ -54,7 +54,11 @@ ht_async_signal(struct HttpTransaction *txn)
     }
 }
 
-static VOID
+/*
+ * A new process: nothing has set A4 for near data (SAS/C or AC
+ * -data=near), so the entry loads it itself.
+ */
+static VOID __SAVE_DS__
 ht_async_worker(VOID)
 {
     struct HtAsyncJob *job;

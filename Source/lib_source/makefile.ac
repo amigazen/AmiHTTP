@@ -1,0 +1,166 @@
+#
+# makefile.ac - amihttp.library (amitls TLS backend) with AC (GNU make)
+#
+# Alternative to smakefile.amitls (SAS/C + smake): same AMIHTTP_USE_AMITLS
+# sources and LVOs, built with AC, A68k and ALink.
+#
+#   AmigaOS:   make -f makefile.ac                (GNU make 3.81 or later)
+#              make -f makefile.ac 68020          # obj-ac68020/amihttp.library
+#              make -f makefile.ac 68000          # obj-ac68000/amihttp.library
+#              Needs AC, A68k and ALink.  ACDIR: is AC's source tree
+#              (github/TCC/src/ac: the compiler is ACDIR:src/ac and its
+#              runtime sources are in ACDIR:src/crt).  NDK headers come from
+#              INCLUDE:, Roadshow from NETINCLUDE:, amitls and z.library
+#              SDK headers from ATLSINC / ZINC (sibling trees by default).
+#              Build amitls.library first; install or keep its SDK headers.
+#
+#   Host:      make -f makefile.ac HOST=1 [68020|68000]
+#              Cross build with the host AC, A68k and alink from
+#              github/TCC/src/ac (make mac host-tools there first) and the
+#              NDK in ../../../../NDK/NDK3.2R4; override ACDIR=, NDK=,
+#              ATLSINC= and ZINC= (z.library defaults to the AWeb tree).
+#
+# Targets:  all (default = 68020), 68020, 68000, clean.
+# Output:   obj-ac<CPU>/amihttp.library (does not overwrite the SAS/C binary).
+#
+
+CPU    ?= 68020
+OBJDIR := obj-ac$(CPU)
+TARGET := $(OBJDIR)/amihttp.library
+
+ifeq ($(HOST),)
+# ---- AmigaOS (AmigaDOS commands) -------------------------------------
+ACDIR  ?= ACDIR:
+AC     ?= $(ACDIR)src/ac
+AS      = A68k
+LD      = ALink
+NETINC ?= NETINCLUDE:
+ATLSINC ?= ///amitls/SDK/Include_H
+ZINC   ?= ///z.library/SDK/Include_H
+AMIGALIB ?= LIB:amiga.lib
+# the parent directory is "/" in AmigaDOS paths
+PARINC := /include
+SYSINC :=
+RM      = delete quiet
+MKDIR   = makedir
+else
+# ---- host cross build --------------------------------------------------
+ACDIR  ?= ../../../TCC/src/ac/
+NDK    ?= ../../../../NDK/NDK3.2R4
+AC     ?= $(ACDIR)AC
+AS      = $(ACDIR)build/host-tools/A68k
+LD      = $(ACDIR)build/host-tools/alink
+NETINC ?= $(NDK)/SANA+RoadshowTCP-IP/netinclude
+ATLSINC ?= ../../../AmiTLS/SDK/Include_H
+ZINC   ?= ../../../../../AWeb/github/z.library/SDK/Include_H
+AMIGALIB ?= $(NDK)/lib/amiga.lib
+PARINC := ../include
+# AC searches its own include/ and the NDK by itself only on the Amiga
+SYSINC := -I$(ACDIR)src/include -I$(NDK)/Include_H
+RM      = rm -f
+MKDIR   = mkdir -p
+endif
+
+CRTDIR := $(ACDIR)src/crt
+
+ifeq ($(CPU),68000)
+CPUFLAG :=
+else
+CPUFLAG := -cpu=$(CPU)
+endif
+
+# -code=near: calls are bsr (SAS/C CODE=NEAR); ALink adds JMP stubs (ALVs)
+# for calls out of reach.  -data=near: globals are sym(A4) in __MERGED
+# (SAS/C DATA=NEAR); every LVO and entry point is __SAVE_DS__ and loads A4.
+# Both need the A68k and ALink that came with AC 4.1+.  The link uses
+# SMALLCODE: one code hunk, so near calls never need ALV stubs.
+ACFLAGS = -q -c -code=near -data=near $(CPUFLAG) \
+          -DAMIHTTP_USE_AMITLS
+
+# Library sources, public headers, amitls + z.library SDKs, Roadshow, NDK.
+INC = -I. -I$(PARINC) -I$(ATLSINC) -I$(ZINC) $(SYSINC) -I$(NETINC)
+
+# StartUp.o must be first: LibStart (moveq #-1,d0; rts) is the entry point.
+# Order matches smakefile.wth.amitls.
+LIB_OBJS = \
+	$(OBJDIR)/StartUp.o \
+	$(OBJDIR)/LibInit.o \
+	$(OBJDIR)/libbases.o \
+	$(OBJDIR)/amihttp_funcs.o \
+	$(OBJDIR)/ht_alloc.o \
+	$(OBJDIR)/ht_error.o \
+	$(OBJDIR)/ht_ssl_common.o \
+	$(OBJDIR)/ht_ssl_amitls.o \
+	$(OBJDIR)/ht_transport.o \
+	$(OBJDIR)/ht_proxy.o \
+	$(OBJDIR)/ht_pool.o \
+	$(OBJDIR)/ht_url.o \
+	$(OBJDIR)/ht_auth.o \
+	$(OBJDIR)/ht_cookie.o \
+	$(OBJDIR)/ht_zlib.o \
+	$(OBJDIR)/ht_http.o \
+	$(OBJDIR)/ht_async.o \
+	$(OBJDIR)/ht_hooks.o \
+	$(OBJDIR)/ht_timing.o \
+	$(OBJDIR)/httpcch.o \
+	$(OBJDIR)/session.o \
+	$(OBJDIR)/transaction.o \
+	$(OBJDIR)/connection.o \
+	$(OBJDIR)/url_lvo.o \
+	$(OBJDIR)/cookie.o
+
+# AC runtime helpers (32/64-bit arithmetic, memcpy & co, switch dispatch),
+# assembled from AC's sources and searched as libraries; then amiga.lib.
+RT_OBJS = $(OBJDIR)/ac_lmath.o $(OBJDIR)/ac_llmath.o \
+          $(OBJDIR)/ac_string.o $(OBJDIR)/ac_cswitch.o
+
+WITHFILE = $(OBJDIR)/amihttp.with
+BUILD_H  = private/ht_build.h
+
+.PHONY: all 68020 68000 clean
+
+# Default build is $(CPU) (68020 unless CPU= is given); named targets pick
+# the CPU and recurse so OBJDIR and -cpu= flags stay consistent for that tree.
+all: $(CPU)
+
+68020:
+	$(MAKE) -f makefile.ac CPU=68020 $(if $(HOST),HOST=$(HOST)) _build
+
+68000:
+	$(MAKE) -f makefile.ac CPU=68000 $(if $(HOST),HOST=$(HOST)) _build
+
+.PHONY: _build
+_build: $(TARGET)
+
+$(OBJDIR):
+	$(MKDIR) $(OBJDIR)
+
+$(LIB_OBJS): | $(OBJDIR)
+$(RT_OBJS): | $(OBJDIR)
+
+$(LIB_OBJS): $(OBJDIR)/%.o: %.c $(BUILD_H)
+	$(AC) $(ACFLAGS) $(INC) -o $(OBJDIR)/$*.s $<
+	$(AS) -q0 -o$@ $(OBJDIR)/$*.s
+
+$(RT_OBJS): $(OBJDIR)/%.o: $(CRTDIR)/%.s
+	$(AS) -q0 -o$@ $<
+
+define nl
+
+
+endef
+
+# ALink reads its arguments from a WITH file, one per line.
+$(TARGET): $(LIB_OBJS) $(RT_OBJS)
+	echo FROM >$(WITHFILE)
+	$(foreach o,$(LIB_OBJS),echo $(o) >>$(WITHFILE)$(nl))
+	echo LIBRARY >>$(WITHFILE)
+	$(foreach o,$(RT_OBJS) $(AMIGALIB),echo $(o) >>$(WITHFILE)$(nl))
+	echo "TO $@" >>$(WITHFILE)
+	echo NODEBUG >>$(WITHFILE)
+	echo SMALLCODE >>$(WITHFILE)
+	$(LD) WITH $(WITHFILE)
+
+clean:
+	-$(RM) obj-ac68020/*.o obj-ac68020/*.s obj-ac68020/amihttp.with obj-ac68020/amihttp.library
+	-$(RM) obj-ac68000/*.o obj-ac68000/*.s obj-ac68000/amihttp.with obj-ac68000/amihttp.library
